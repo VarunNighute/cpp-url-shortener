@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-and-test:
-    name: Build and Run Unit Tests
+    name: Build and Run Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -32,6 +32,8 @@ jobs:
             cmake \
             git \
             pkg-config \
+            curl \
+            jq \
             libasio-dev \
             nlohmann-json3-dev \
             libpqxx-dev \
@@ -48,3 +50,36 @@ jobs:
 
       - name: Run unit tests
         run: ctest --test-dir build --output-on-failure
+
+      - name: Build and start Docker services
+        run: docker compose up --build -d
+
+      - name: Wait for API readiness
+        run: |
+          for i in {1..60}; do
+            if curl -fsS http://localhost:8080/health >/dev/null; then
+              echo "API is ready"
+              exit 0
+            fi
+
+            echo "Waiting for API..."
+            sleep 2
+          done
+
+          echo "API failed to become ready"
+          docker compose ps
+          docker compose logs
+          exit 1
+
+      - name: Run API integration tests
+        run: |
+          chmod +x tests/test_api.sh
+          SKIP_EXPIRY=1 ./tests/test_api.sh
+
+      - name: Docker service logs
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop Docker services
+        if: always()
+        run: docker compose down -v

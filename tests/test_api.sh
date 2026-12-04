@@ -3,6 +3,7 @@
 set -euo pipefail
 
 BASE="${BASE_URL:-http://localhost:8080}"
+SKIP_EXPIRY="${SKIP_EXPIRY:-0}"
 
 command -v curl >/dev/null || {
     echo "curl is required"
@@ -22,27 +23,27 @@ request_status() {
     curl -sS -o "$BODY" -w "%{http_code}" "$@"
 }
 
-echo "[1/9] Health endpoint"
+echo "[1/8] Health endpoint"
 
 STATUS="$(request_status "$BASE/health")"
 test "$STATUS" = "200"
 jq -e '.status == "ok"' "$BODY" >/dev/null
 
-echo "[2/9] Invalid URL validation"
+echo "[2/8] Invalid URL validation"
 
 STATUS="$(request_status -X POST "$BASE/api/shorten" \
     -H 'Content-Type: application/json' \
     -d '{"original_url":"ftp://example.com"}')"
 test "$STATUS" = "400"
 
-echo "[3/9] Invalid alias validation"
+echo "[3/8] Invalid alias validation"
 
 STATUS="$(request_status -X POST "$BASE/api/shorten" \
     -H 'Content-Type: application/json' \
     -d '{"original_url":"https://example.com","custom_alias":"ab"}')"
 test "$STATUS" = "400"
 
-echo "[4/9] Create URL with custom alias"
+echo "[4/8] Create URL with custom alias"
 
 ALIAS="apitest$$"
 
@@ -51,21 +52,22 @@ STATUS="$(request_status -X POST "$BASE/api/shorten" \
     -d "{\"original_url\":\"https://example.com/path\",\"custom_alias\":\"$ALIAS\",\"ttl_seconds\":3600}")"
 
 test "$STATUS" = "201"
+
 jq -e --arg alias "$ALIAS" \
     '.short_code == $alias' "$BODY" >/dev/null
 
 echo "Created alias: $ALIAS"
 
-echo "[5/9] Duplicate alias rejection"
+echo "[5/8] Duplicate alias rejection"
 
 STATUS="$(request_status -X POST "$BASE/api/shorten" \
     -H 'Content-Type: application/json' \
     -d "{\"original_url\":\"https://another.com\",\"custom_alias\":\"$ALIAS\"}")"
+
 test "$STATUS" = "409"
 
-echo "[6/9] Redirect and concurrent requests"
+echo "[6/8] Redirect and concurrent requests"
 
-# Use one GET request to capture both status and Location.
 STATUS="$(curl -sS -D "$HEADERS" -o /dev/null \
     -w "%{http_code}" "$BASE/$ALIAS")"
 
@@ -89,7 +91,7 @@ test "$SUCCESS_COUNT" -eq 20
 
 echo "20 concurrent redirects successful"
 
-echo "[7/9] Click statistics"
+echo "[7/8] Click statistics"
 
 STATUS="$(request_status "$BASE/api/urls/$ALIAS/stats")"
 test "$STATUS" = "200"
@@ -99,34 +101,41 @@ jq -e --arg alias "$ALIAS" \
 
 echo "Click count verified: 21"
 
-echo "[8/9] URL deletion"
+echo "[8/8] URL deletion"
 
 STATUS="$(request_status -X DELETE "$BASE/api/urls/$ALIAS")"
 test "$STATUS" = "200"
+
 jq -e '.deleted == true' "$BODY" >/dev/null
 
 STATUS="$(curl -sS -o /dev/null -w "%{http_code}" "$BASE/$ALIAS")"
 test "$STATUS" = "404"
 
-echo "[9/9] URL expiration"
+echo "URL deletion verified"
 
-EXPIRE_ALIAS="expire$$"
+if [[ "$SKIP_EXPIRY" != "1" ]]; then
+    echo "[Optional] URL expiration"
 
-STATUS="$(request_status -X POST "$BASE/api/shorten" \
-    -H 'Content-Type: application/json' \
-    -d "{\"original_url\":\"https://example.com/expiry\",\"custom_alias\":\"$EXPIRE_ALIAS\",\"ttl_seconds\":60}")"
+    EXPIRE_ALIAS="expire$$"
 
-test "$STATUS" = "201"
+    STATUS="$(request_status -X POST "$BASE/api/shorten" \
+        -H 'Content-Type: application/json' \
+        -d "{\"original_url\":\"https://example.com/expiry\",\"custom_alias\":\"$EXPIRE_ALIAS\",\"ttl_seconds\":60}")"
 
-echo "Waiting 65 seconds for URL expiration..."
-sleep 65
+    test "$STATUS" = "201"
 
-STATUS="$(curl -sS -o /dev/null -w "%{http_code}" \
-    "$BASE/$EXPIRE_ALIAS")"
+    echo "Waiting 65 seconds for URL expiration..."
+    sleep 65
 
-test "$STATUS" = "404"
+    STATUS="$(curl -sS -o /dev/null -w "%{http_code}" \
+        "$BASE/$EXPIRE_ALIAS")"
 
-echo "URL expiration verified"
+    test "$STATUS" = "404"
+
+    echo "URL expiration verified"
+else
+    echo "Skipping expiry test in CI"
+fi
 
 echo
 echo "All API integration tests passed."
